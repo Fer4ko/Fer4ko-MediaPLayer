@@ -1,0 +1,5 @@
+# Copie este arquivo para "db.properties" na raiz do projeto e preencha com suas credenciais do Supabase.
+# Nunca faça commit do arquivo db.properties!
+db.url=jdbc:postgresql://SEU_HOST.pooler.supabase.com:5432/postgres
+db.user=postgres.SEU_PROJETO
+db.password=SUA_SENHA_AQUI

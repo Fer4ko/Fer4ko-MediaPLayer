@@ -7,6 +7,7 @@ import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileWriter;
 import java.util.ArrayList;
+import java.util.List;
 
 public class MusicPlaylistDialog extends JDialog {
     private MusicPlayerGUI musicPlayerGUI;
@@ -17,12 +18,12 @@ public class MusicPlaylistDialog extends JDialog {
         this.musicPlayerGUI = musicPlayerGUI;
         songPaths = new ArrayList<>();
 
-        setTitle("Create Playlist");
+        setTitle("Criar Playlist");
         setSize(400, 400);
         setResizable(false);
         getContentPane().setBackground(MusicPlayerGUI.FRAME_COLOR);
         setLayout(null);
-        setModal(true); // this property makes it so that the dialog has to be closed to give focus
+        setModal(true);
         setLocationRelativeTo(musicPlayerGUI);
 
         addDialogComponents();
@@ -34,7 +35,7 @@ public class MusicPlaylistDialog extends JDialog {
         songContainer.setBounds((int)(getWidth() * 0.025), 10, (int)(getWidth() * 0.90), (int) (getHeight() * 0.75));
         add(songContainer);
 
-        JButton addSongButton = new JButton("Add");
+        JButton addSongButton = new JButton("Adicionar");
         addSongButton.setBounds(60, (int) (getHeight() * 0.80), 100, 25);
         addSongButton.setFont(new Font("Dialog", Font.BOLD, 14));
         addSongButton.addActionListener(new ActionListener() {
@@ -61,40 +62,71 @@ public class MusicPlaylistDialog extends JDialog {
         });
         add(addSongButton);
 
-        JButton savePlaylistButton = new JButton("Save");
+        JButton savePlaylistButton = new JButton("Salvar");
         savePlaylistButton.setBounds(215, (int) (getHeight() * 0.80), 100, 25);
         savePlaylistButton.setFont(new Font("Dialog", Font.BOLD, 14));
         savePlaylistButton.addActionListener(new ActionListener() {
             @Override
             public void actionPerformed(ActionEvent e) {
-                try{
-                    JFileChooser jFileChooser = new JFileChooser();
-                    jFileChooser.setCurrentDirectory(new File("src/assets"));
-                    int result = jFileChooser.showSaveDialog(MusicPlaylistDialog.this);
+                if (songPaths.isEmpty()) {
+                    JOptionPane.showMessageDialog(MusicPlaylistDialog.this, "Adicione pelo menos uma música antes de salvar.");
+                    return;
+                }
 
-                    if(result == JFileChooser.APPROVE_OPTION){
-                        File selectedFile = jFileChooser.getSelectedFile();
+                String playlistName = JOptionPane.showInputDialog(MusicPlaylistDialog.this, "Digite o nome da nova playlist:");
 
-                        if(!selectedFile.getName().substring(selectedFile.getName().length() - 4).equalsIgnoreCase(".txt")){
-                            selectedFile = new File(selectedFile.getAbsoluteFile() + ".txt");
+                if (playlistName != null && !playlistName.trim().isEmpty()) {
+                    String trimmedName = playlistName.trim();
+                    savePlaylistButton.setEnabled(false);
+                    addSongButton.setEnabled(false);
+                    setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+
+                    List<String> pathsCopy = new ArrayList<>(songPaths);
+                    List<Song> savedSongsHolder = new ArrayList<>();
+                    new SwingWorker<String, Void>() {
+                        @Override
+                        protected String doInBackground() {
+                            if (PlaylistManager.playlistExists(trimmedName)) {
+                                return "DUPLICATE";
+                            }
+                            List<Song> songsToSave = new ArrayList<>();
+                            for (String path : pathsCopy) {
+                                songsToSave.add(new Song(path));
+                            }
+                            boolean saved = PlaylistManager.savePlaylist(trimmedName, songsToSave);
+                            if (saved) {
+                                savedSongsHolder.addAll(songsToSave);
+                                return "OK";
+                            }
+                            return "ERROR";
                         }
 
-                        selectedFile.createNewFile();
-
-                        FileWriter fileWriter = new FileWriter(selectedFile);
-                        BufferedWriter bufferedWriter = new BufferedWriter(fileWriter);
-
-                        for(String songPath : songPaths){
-                            bufferedWriter.write(songPath + "\n");
+                        @Override
+                        protected void done() {
+                            setCursor(Cursor.getDefaultCursor());
+                            savePlaylistButton.setEnabled(true);
+                            addSongButton.setEnabled(true);
+                            try {
+                                String result = get();
+                                if ("DUPLICATE".equals(result)) {
+                                    JOptionPane.showMessageDialog(MusicPlaylistDialog.this,
+                                            "Já existe uma playlist com o nome '" + trimmedName + "'. Escolha outro nome.");
+                                } else if ("OK".equals(result)) {
+                                    musicPlayerGUI.addPlaylistToCache(trimmedName, savedSongsHolder);
+                                    JOptionPane.showMessageDialog(MusicPlaylistDialog.this,
+                                            "Playlist '" + trimmedName + "' salva com sucesso!");
+                                    MusicPlaylistDialog.this.dispose();
+                                } else {
+                                    JOptionPane.showMessageDialog(MusicPlaylistDialog.this,
+                                            "Erro ao salvar a playlist '" + trimmedName + "' na nuvem.");
+                                }
+                            } catch (Exception ex) {
+                                ex.printStackTrace();
+                                JOptionPane.showMessageDialog(MusicPlaylistDialog.this,
+                                        "Erro ao salvar a playlist na nuvem.");
+                            }
                         }
-                        bufferedWriter.close();
-
-                        JOptionPane.showMessageDialog(MusicPlaylistDialog.this, "Successfully Created Playlist!");
-
-                        MusicPlaylistDialog.this.dispose();
-                    }
-                }catch(Exception exception){
-                    exception.printStackTrace();
+                    }.execute();
                 }
             }
         });

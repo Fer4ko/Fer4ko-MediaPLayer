@@ -1,39 +1,113 @@
 import javazoom.jl.player.advanced.AdvancedPlayer;
 import javazoom.jl.player.advanced.PlaybackEvent;
 import javazoom.jl.player.advanced.PlaybackListener;
-
 import java.io.*;
 import java.util.ArrayList;
-import java.awt.event.ActionEvent;
+import java.util.Collections;
+import javax.swing.SwingUtilities;
 
 public class MusicPlayer extends PlaybackListener {
     private static final Object playSignal = new Object();
 
     private MusicPlayerGUI musicPlayerGUI;
-
     private Song currentSong;
     public Song getCurrentSong(){
         return currentSong;
     }
 
     private ArrayList<Song> playlist;
-
     private int currentPlaylistIndex;
-
     private AdvancedPlayer advancedPlayer;
+    private volatile boolean isPaused;
+    private volatile boolean songFinished;
+    private volatile boolean pressedNext, pressedPrev;
+    private volatile long playbackSessionId = 0;
 
-    private boolean isPaused;
+    public enum RepeatMode {
+        OFF,
+        PLAYLIST,
+        ONE
+    }
 
-    private boolean songFinished;
+    private volatile RepeatMode repeatMode = RepeatMode.OFF;
 
-    private boolean pressedNext, pressedPrev;
+    public RepeatMode cycleRepeatMode() {
+        switch (repeatMode) {
+            case OFF:
+                repeatMode = RepeatMode.PLAYLIST;
+                break;
+            case PLAYLIST:
+                repeatMode = RepeatMode.ONE;
+                break;
+            default:
+                repeatMode = RepeatMode.OFF;
+                break;
+        }
+        System.out.println("Repeat Mode: " + repeatMode);
+        return repeatMode;
+    }
 
-    private int currentFrame;
+    private boolean isShuffleActive = false;
+    private ArrayList<Integer> shuffleOrder = new ArrayList<>();
+    private int shufflePosition = 0;
+
+    public void toggleShuffle() {
+        isShuffleActive = !isShuffleActive;
+        if (isShuffleActive) {
+            buildShuffleOrder();
+        } else {
+            shuffleOrder.clear();
+            shufflePosition = 0;
+        }
+        System.out.println("Shuffle Mode: " + (isShuffleActive ? "ON" : "OFF"));
+    }
+
+    private void buildShuffleOrder() {
+        shuffleOrder.clear();
+        shufflePosition = 0;
+
+        if (playlist == null || playlist.isEmpty()) return;
+
+        ArrayList<Integer> remaining = new ArrayList<>();
+        for (int i = 0; i < playlist.size(); i++) {
+            if (i != currentPlaylistIndex) {
+                remaining.add(i);
+            }
+        }
+        Collections.shuffle(remaining);
+
+        if (currentPlaylistIndex >= 0 && currentPlaylistIndex < playlist.size()) {
+            shuffleOrder.add(currentPlaylistIndex);
+        }
+        shuffleOrder.addAll(remaining);
+    }
+
+    private void ensureShuffleOrder() {
+        if (playlist == null || playlist.isEmpty()) {
+            shuffleOrder.clear();
+            shufflePosition = 0;
+            return;
+        }
+        if (shuffleOrder.size() != playlist.size()) {
+            buildShuffleOrder();
+        }
+    }
+
+    private boolean hasNextSong() {
+        if (playlist == null || playlist.isEmpty()) return false;
+        if (isShuffleActive) {
+            ensureShuffleOrder();
+            return shufflePosition + 1 < shuffleOrder.size();
+        }
+        return currentPlaylistIndex + 1 < playlist.size();
+    }
+
+    private volatile int currentFrame;
     public void setCurrentFrame(int frame){
         currentFrame = frame;
     }
 
-    private int currentTimeInMilli;
+    private volatile int currentTimeInMilli;
     public void setCurrentTimeInMilli(int timeInMilli){
         currentTimeInMilli = timeInMilli;
     }
@@ -42,9 +116,47 @@ public class MusicPlayer extends PlaybackListener {
         this.musicPlayerGUI = musicPlayerGUI;
     }
 
+    public int getCurrentFrame() { return currentFrame; }
+    public int getCurrentTimeInMilli() { return currentTimeInMilli; }
+    public int getCurrentPlaylistIndex() { return currentPlaylistIndex; }
+
+    // Allows the GUI to inject the saved playlist into the engine
+    public void setPlaylist(ArrayList<Song> playlist) {
+        this.playlist = playlist;
+        if (isShuffleActive) {
+            buildShuffleOrder();
+        } else {
+            shuffleOrder.clear();
+            shufflePosition = 0;
+        }
+    }
+
+    // Freezes the stage exactly where the user left off (Spotify style)
+    public void restoreSession(Song song, int frame, int timeInMilli, int playlistIndex) {
+        if (frame <= 0 && timeInMilli > 0 && song != null) {
+            frame = (int) (timeInMilli * song.getFrameRatePerMilliseconds());
+        }
+
+        currentSong = song;
+        currentFrame = frame;
+        currentTimeInMilli = timeInMilli;
+        currentPlaylistIndex = playlistIndex;
+
+        // Forces the engine to think it was paused manually
+        isPaused = true;
+
+        // Updates the UI components visually
+        musicPlayerGUI.updateSongTitleAndArtist(song);
+        musicPlayerGUI.updatePlaybackSlider(song);
+        musicPlayerGUI.setPlaybackSliderValue(frame);
+        musicPlayerGUI.enablePlayButtonDisablePauseButton();
+    }
+
     public void loadSong(Song song){
         currentSong = song;
         playlist = null;
+        shuffleOrder.clear();
+        shufflePosition = 0;
 
         if(!songFinished)
             stopSong();
@@ -81,9 +193,17 @@ public class MusicPlayer extends PlaybackListener {
             musicPlayerGUI.setPlaybackSliderValue(0);
             currentTimeInMilli = 0;
 
+            currentPlaylistIndex = 0;
             currentSong = playlist.get(0);
 
             currentFrame = 0;
+
+            if (isShuffleActive) {
+                buildShuffleOrder();
+            } else {
+                shuffleOrder.clear();
+                shufflePosition = 0;
+            }
 
             musicPlayerGUI.enablePauseButtonDisablePlayButton();
             musicPlayerGUI.updateSongTitleAndArtist(currentSong);
@@ -93,15 +213,51 @@ public class MusicPlayer extends PlaybackListener {
         }
     }
 
+    public void loadPlaylist(ArrayList<Song> newPlaylist){
+        if(newPlaylist == null || newPlaylist.isEmpty()) return;
+
+        pressedNext = true;
+
+        if(!songFinished)
+            stopSong();
+
+        playlist = new ArrayList<>(newPlaylist);
+        currentPlaylistIndex = 0;
+        currentSong = playlist.get(0);
+        currentFrame = 0;
+        currentTimeInMilli = 0;
+        isPaused = false;
+
+        if (isShuffleActive) {
+            buildShuffleOrder();
+        } else {
+            shuffleOrder.clear();
+            shufflePosition = 0;
+        }
+
+        musicPlayerGUI.updateSongTitleAndArtist(currentSong);
+        musicPlayerGUI.updatePlaybackSlider(currentSong);
+        musicPlayerGUI.setPlaybackSliderValue(0);
+        musicPlayerGUI.enablePauseButtonDisablePlayButton();
+
+        playCurrentSong();
+    }
+
     public void pauseSong(){
         if(advancedPlayer != null){
             isPaused = true;
-
-            stopSong();
+            if (currentSong != null) {
+                currentFrame = (int) (currentTimeInMilli * currentSong.getFrameRatePerMilliseconds());
+            }
+            advancedPlayer.stop();
+            advancedPlayer.close();
+            advancedPlayer = null;
+            playbackSessionId++;
         }
     }
 
     public void stopSong(){
+        playbackSessionId++;
         if(advancedPlayer != null){
             advancedPlayer.stop();
             advancedPlayer.close();
@@ -122,51 +278,135 @@ public class MusicPlayer extends PlaybackListener {
     }
 
     public void nextSong(){
-        if(playlist == null) return;
+        if (playlist == null || playlist.isEmpty()) return;
 
-        if(currentPlaylistIndex + 1 > playlist.size() - 1) return;
+        if (!hasNextSong()) {
+            if (repeatMode == RepeatMode.PLAYLIST) {
+                restartPlaylistLoop();
+            }
+            return;
+        }
 
         pressedNext = true;
 
         if(!songFinished)
             stopSong();
 
-        currentPlaylistIndex++;
+        if (isShuffleActive) {
+            shufflePosition++;
+            currentPlaylistIndex = shuffleOrder.get(shufflePosition);
+        } else {
+            currentPlaylistIndex++;
+        }
 
         currentSong = playlist.get(currentPlaylistIndex);
 
         currentFrame = 0;
-
         currentTimeInMilli = 0;
+        isPaused = false;
 
         musicPlayerGUI.enablePauseButtonDisablePlayButton();
         musicPlayerGUI.updateSongTitleAndArtist(currentSong);
         musicPlayerGUI.updatePlaybackSlider(currentSong);
+        musicPlayerGUI.setPlaybackSliderValue(0);
+
+        playCurrentSong();
+    }
+
+    private void restartPlaylistLoop() {
+        if (playlist == null || playlist.isEmpty()) return;
+
+        pressedNext = true;
+
+        if (!songFinished)
+            stopSong();
+
+        if (isShuffleActive) {
+            shuffleOrder.clear();
+            for (int i = 0; i < playlist.size(); i++) {
+                shuffleOrder.add(i);
+            }
+            Collections.shuffle(shuffleOrder);
+            shufflePosition = 0;
+            currentPlaylistIndex = shuffleOrder.get(0);
+        } else {
+            currentPlaylistIndex = 0;
+        }
+
+        currentSong = playlist.get(currentPlaylistIndex);
+        currentFrame = 0;
+        currentTimeInMilli = 0;
+        isPaused = false;
+
+        musicPlayerGUI.enablePauseButtonDisablePlayButton();
+        musicPlayerGUI.updateSongTitleAndArtist(currentSong);
+        musicPlayerGUI.updatePlaybackSlider(currentSong);
+        musicPlayerGUI.setPlaybackSliderValue(0);
 
         playCurrentSong();
     }
 
     public void prevSong(){
-        if(playlist == null) return;
+        if(currentSong == null) return;
 
-        if(currentPlaylistIndex - 1 < 0) return;
+        // If 3 seconds or more have elapsed, restart the current song from the beginning
+        if (currentTimeInMilli >= 3000) {
+            restartCurrentSong();
+            return;
+        }
+
+        if(playlist == null || playlist.isEmpty()) {
+            restartCurrentSong();
+            return;
+        }
+
+        if (isShuffleActive) {
+            ensureShuffleOrder();
+            if (shufflePosition - 1 < 0) {
+                restartCurrentSong();
+                return;
+            }
+            shufflePosition--;
+            currentPlaylistIndex = shuffleOrder.get(shufflePosition);
+        } else {
+            if (currentPlaylistIndex - 1 < 0) {
+                restartCurrentSong();
+                return;
+            }
+            currentPlaylistIndex--;
+        }
 
         pressedPrev = true;
 
         if(!songFinished)
             stopSong();
 
-        currentPlaylistIndex--;
-
         currentSong = playlist.get(currentPlaylistIndex);
 
         currentFrame = 0;
-
         currentTimeInMilli = 0;
+        isPaused = false;
 
         musicPlayerGUI.enablePauseButtonDisablePlayButton();
         musicPlayerGUI.updateSongTitleAndArtist(currentSong);
         musicPlayerGUI.updatePlaybackSlider(currentSong);
+        musicPlayerGUI.setPlaybackSliderValue(0);
+
+        playCurrentSong();
+    }
+
+    private void restartCurrentSong() {
+        pressedPrev = true;
+
+        if (!songFinished)
+            stopSong();
+
+        currentFrame = 0;
+        currentTimeInMilli = 0;
+        isPaused = false;
+
+        musicPlayerGUI.enablePauseButtonDisablePlayButton();
+        musicPlayerGUI.setPlaybackSliderValue(0);
 
         playCurrentSong();
     }
@@ -178,33 +418,53 @@ public class MusicPlayer extends PlaybackListener {
             FileInputStream fileInputStream = new FileInputStream(currentSong.getFilePath());
             BufferedInputStream bufferedInputStream = new BufferedInputStream(fileInputStream);
 
-            advancedPlayer = new AdvancedPlayer(bufferedInputStream);
-            advancedPlayer.setPlayBackListener(this);
+            final long sessionId = ++playbackSessionId;
+            songFinished = false;
+            pressedNext = false;
+            pressedPrev = false;
 
-            startMusicThread();
+            final AdvancedPlayer player = new AdvancedPlayer(bufferedInputStream);
+            advancedPlayer = player;
+            player.setPlayBackListener(new PlaybackListener() {
+                @Override
+                public void playbackStarted(PlaybackEvent evt) {
+                    if (playbackSessionId != sessionId) return;
+                    MusicPlayer.this.playbackStarted(evt);
+                }
 
-            startPlaybackSliderThread();
+                @Override
+                public void playbackFinished(PlaybackEvent evt) {
+                    if (playbackSessionId != sessionId) return;
+                    MusicPlayer.this.playbackFinished(evt);
+                }
+            });
+
+            startMusicThread(sessionId, player);
+
+            startPlaybackSliderThread(sessionId);
 
         }catch(Exception e){
             e.printStackTrace();
         }
     }
 
-    private void startMusicThread(){
+    private void startMusicThread(final long sessionId, final AdvancedPlayer player){
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try{
+                    if (playbackSessionId != sessionId) return;
+
                     if(isPaused){
                         synchronized(playSignal){
                             isPaused = false;
 
-                            playSignal.notify();
+                            playSignal.notifyAll();
                         }
 
-                        advancedPlayer.play(currentFrame, Integer.MAX_VALUE);
+                        player.play(currentFrame, Integer.MAX_VALUE);
                     }else{
-                        advancedPlayer.play();
+                        player.play();
                     }
                 }catch(Exception e){
                     e.printStackTrace();
@@ -213,29 +473,43 @@ public class MusicPlayer extends PlaybackListener {
         }).start();
     }
 
-    private void startPlaybackSliderThread(){
+    private void startPlaybackSliderThread(final long sessionId){
         new Thread(new Runnable() {
             @Override
             public void run() {
                 if(isPaused){
                     try{
                         synchronized(playSignal){
-                            playSignal.wait();
+                            if (isPaused && playbackSessionId == sessionId) {
+                                playSignal.wait();
+                            }
                         }
                     }catch(Exception e){
                         e.printStackTrace();
                     }
                 }
 
-                while(!isPaused && !songFinished && !pressedNext && !pressedPrev){
+                if (playbackSessionId != sessionId) return;
+
+                long startTime = System.currentTimeMillis() - currentTimeInMilli;
+
+                while(playbackSessionId == sessionId && !isPaused && !songFinished && !pressedNext && !pressedPrev){
                     try{
-                        currentTimeInMilli++;
+                        Song activeSong = currentSong;
+                        if (activeSong == null) break;
 
-                        int calculatedFrame = (int) ((double) currentTimeInMilli * 2.08 * currentSong.getFrameRatePerMilliseconds());
+                        currentTimeInMilli = (int) (System.currentTimeMillis() - startTime);
+                        int calculatedFrame = (int) (currentTimeInMilli * activeSong.getFrameRatePerMilliseconds());
+                        currentFrame = calculatedFrame;
 
-                        musicPlayerGUI.setPlaybackSliderValue(calculatedFrame);
+                        if (playbackSessionId != sessionId) break;
+                        SwingUtilities.invokeLater(() -> {
+                            if (playbackSessionId == sessionId) {
+                                musicPlayerGUI.setPlaybackSliderValue(calculatedFrame);
+                            }
+                        });
 
-                        Thread.sleep(1);
+                        Thread.sleep(15);
                     }catch(Exception e){
                         e.printStackTrace();
                     }
@@ -256,20 +530,22 @@ public class MusicPlayer extends PlaybackListener {
     public void playbackFinished(PlaybackEvent evt) {
         System.out.println("Playback Finished");
         if(isPaused){
-            currentFrame += (int) ((double) evt.getFrame() * currentSong.getFrameRatePerMilliseconds());
+            return;
         }else{
             if(pressedNext || pressedPrev) return;
 
             songFinished = true;
 
-            if(playlist == null){
+            if (repeatMode == RepeatMode.ONE && currentSong != null) {
+                restartCurrentSong();
+            } else if (playlist == null) {
                 musicPlayerGUI.enablePlayButtonDisablePauseButton();
-            }else{
-                if(currentPlaylistIndex == playlist.size() - 1){
-                    musicPlayerGUI.enablePlayButtonDisablePauseButton();
-                }else{
-                    nextSong();
-                }
+            } else if (hasNextSong()) {
+                nextSong();
+            } else if (repeatMode == RepeatMode.PLAYLIST) {
+                restartPlaylistLoop();
+            } else {
+                musicPlayerGUI.enablePlayButtonDisablePauseButton();
             }
         }
     }

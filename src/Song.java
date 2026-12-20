@@ -3,7 +3,11 @@ import org.jaudiotagger.audio.AudioFile;
 import org.jaudiotagger.audio.AudioFileIO;
 import org.jaudiotagger.tag.FieldKey;
 import org.jaudiotagger.tag.Tag;
+import org.jaudiotagger.tag.images.Artwork;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.util.Comparator;
 
@@ -14,6 +18,7 @@ public class Song implements Comparable<Song> {
     private String filePath;
     private Mp3File mp3File;
     private double frameRatePerMilliseconds;
+    private BufferedImage albumCover;
 
     public Song(String filePath) {
         this.filePath = filePath;
@@ -28,6 +33,11 @@ public class Song implements Comparable<Song> {
             if (tag != null) {
                 songTitle = tag.getFirst(FieldKey.TITLE);
                 songArtist = tag.getFirst(FieldKey.ARTIST);
+
+                Artwork artwork = tag.getFirstArtwork();
+                if (artwork != null && artwork.getBinaryData() != null) {
+                    albumCover = ImageIO.read(new ByteArrayInputStream(artwork.getBinaryData()));
+                }
             } else {
                 songTitle = "N/A";
                 songArtist = "N/A";
@@ -37,11 +47,11 @@ public class Song implements Comparable<Song> {
         }
     }
 
-    // Construtor alternativo sem arquivo
-    public Song(String titulo, String artista, String duracao) {
-        this.songTitle = titulo;
-        this.songArtist = artista;
-        this.songLength = duracao;
+    // Alternative constructor without an MP3 file
+    public Song(String title, String artist, String duration) {
+        this.songTitle = title;
+        this.songArtist = artist;
+        this.songLength = duration;
         this.filePath = "";
         this.mp3File = null;
         this.frameRatePerMilliseconds = 0;
@@ -78,23 +88,27 @@ public class Song implements Comparable<Song> {
         return frameRatePerMilliseconds;
     }
 
-    public int getDuracaoEmSegundos() {
+    public BufferedImage getAlbumCover() {
+        return albumCover;
+    }
+
+    public int getDurationInSeconds() {
         try {
-            String[] partes = songLength.split(":");
-            int minutos = Integer.parseInt(partes[0]);
-            int segundos = Integer.parseInt(partes[1]);
-            return minutos * 60 + segundos;
+            String[] parts = songLength.split(":");
+            int minutes = Integer.parseInt(parts[0]);
+            int seconds = Integer.parseInt(parts[1]);
+            return minutes * 60 + seconds;
         } catch (Exception e) {
             return 0;
         }
     }
 
     @Override
-    public int compareTo(Song outra) {
-        return this.songTitle.compareToIgnoreCase(outra.getSongTitle());
+    public int compareTo(Song other) {
+        return this.songTitle.compareToIgnoreCase(other.getSongTitle());
     }
 
-    public static Comparator<Song> porArtista() {
+    public static Comparator<Song> byArtist() {
         return new Comparator<>() {
             public int compare(Song s1, Song s2) {
                 return s1.getSongArtist().compareToIgnoreCase(s2.getSongArtist());
@@ -102,10 +116,10 @@ public class Song implements Comparable<Song> {
         };
     }
 
-    public static Comparator<Song> porDuracao() {
+    public static Comparator<Song> byDuration() {
         return new Comparator<>() {
             public int compare(Song s1, Song s2) {
-                return Integer.compare(s1.getDuracaoEmSegundos(), s2.getDuracaoEmSegundos());
+                return Integer.compare(s1.getDurationInSeconds(), s2.getDurationInSeconds());
             }
         };
     }
